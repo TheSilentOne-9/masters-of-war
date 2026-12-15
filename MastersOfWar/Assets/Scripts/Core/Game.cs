@@ -58,23 +58,44 @@ namespace MastersOfWar.Core
     }
 
     /// <summary>
-    /// Read-only observation view of the opponent's board for a specific player or AI.
+    /// Read-only observation view for a specific player or AI.
     /// Guarantees by the type system that an AI cannot peek at hidden enemy ships.
     /// </summary>
     public sealed class BoardView
     {
         private readonly CellState[,] cells;
+        private readonly int[] availableCharges;
+
         public readonly int Size;
         public readonly List<int> RemainingShipSizes;
+        public readonly List<SonarZone> ActiveSonarZones;
+        public readonly List<int> DamagedUnsunkOwnShipIndices;
 
         public BoardView(CellState[,] cells, List<int> remainingShipSizes)
+            : this(cells, remainingShipSizes, new int[5], new List<SonarZone>(), new List<int>())
+        {
+        }
+
+        public BoardView(
+            CellState[,] cells,
+            List<int> remainingShipSizes,
+            int[] availableCharges,
+            List<SonarZone> activeSonarZones,
+            List<int> damagedUnsunkOwnShipIndices)
         {
             this.cells = cells;
             Size = cells.GetLength(0);
             RemainingShipSizes = remainingShipSizes;
+            this.availableCharges = availableCharges;
+            ActiveSonarZones = activeSonarZones;
+            DamagedUnsunkOwnShipIndices = damagedUnsunkOwnShipIndices;
         }
 
         public CellState this[int x, int y] => cells[x, y];
+
+        public int GetCharges(AbilityType type) => availableCharges[(int)type];
+
+        public bool CanUse(AbilityType type) => availableCharges[(int)type] > 0;
 
         public int ShortestRemainingShip
         {
@@ -103,7 +124,7 @@ namespace MastersOfWar.Core
     }
 
     /// <summary>
-    /// Core game controller managing state transitions, turn order, observation views, and action history.
+    /// Core game controller managing state transitions, turn order, abilities, observation views, and action history.
     /// </summary>
     public sealed class Game
     {
@@ -112,6 +133,8 @@ namespace MastersOfWar.Core
         public readonly List<GameAction> ActionHistory = new List<GameAction>();
 
         private readonly CellState[][,] views;
+        private readonly AbilityLoadout[] remainingCharges;
+        private readonly List<SonarZone>[] sonarZones;
 
         public GamePhase Phase { get; private set; }
         public int CurrentPlayer { get; private set; }
@@ -122,10 +145,12 @@ namespace MastersOfWar.Core
         public Board ActiveBoard => Boards[CurrentPlayer];
         public Board OpponentBoard => Boards[1 - CurrentPlayer];
 
-        /// <summary>
-        /// Creates a new game starting in the Placement phase (for manual placement or unit tests).
-        /// </summary>
         public Game(GameRules rules, int startingPlayer = 0)
+            : this(rules, AbilityLoadout.None(), AbilityLoadout.None(), startingPlayer)
+        {
+        }
+
+        public Game(GameRules rules, AbilityLoadout p0Loadout, AbilityLoadout p1Loadout, int startingPlayer = 0)
         {
             Rules = rules;
             Boards = new[] { new Board(rules.BoardSize), new Board(rules.BoardSize) };
@@ -134,16 +159,32 @@ namespace MastersOfWar.Core
                 new CellState[rules.BoardSize, rules.BoardSize],
                 new CellState[rules.BoardSize, rules.BoardSize]
             };
+            remainingCharges = new[]
+            {
+                (p0Loadout ?? AbilityLoadout.None()).Clone(),
+                (p1Loadout ?? AbilityLoadout.None()).Clone()
+            };
+            sonarZones = new[]
+            {
+                new List<SonarZone>(),
+                new List<SonarZone>()
+            };
             CurrentPlayer = startingPlayer;
             Phase = GamePhase.Placement;
         }
 
-        /// <summary>
-        /// Creates a new game with randomly placed fleets and starts immediately in PlayerTurn phase.
-        /// Used by the headless simulator and Quick Match mode.
-        /// </summary>
         public Game(GameRules rules, Rng rng, int startingPlayer = 0)
-            : this(rules, startingPlayer)
+            : this(rules, rng, AbilityLoadout.None(), AbilityLoadout.None(), startingPlayer)
+        {
+        }
+
+        public Game(
+            GameRules rules,
+            Rng rng,
+            AbilityLoadout p0Loadout,
+            AbilityLoadout p1Loadout,
+            int startingPlayer = 0)
+            : this(rules, p0Loadout, p1Loadout, startingPlayer)
         {
             PlaceFleetRandomly(Boards[0], rules.FleetSizes, rng);
             PlaceFleetRandomly(Boards[1], rules.FleetSizes, rng);
@@ -178,6 +219,64 @@ namespace MastersOfWar.Core
                 throw new InvalidOperationException("Both players must have ships placed before starting battle.");
 
             Phase = GamePhase.PlayerTurn;
+        }
+
+        /// <summary>
+        /// Returns the ship bound to the given ability on the specified player's board.
+        /// </summary>
+        public Ship GetAbilityOwnerShip(int playerIndex, AbilityType ability)
+        {
+            List<Ship> ships = Boards[playerIndex].Ships;
+            switch (ability)
+            {
+                case AbilityType.Sonar:
+                    return ships.Find(s => s.Size == 2);
+                case AbilityType.HeavyAttack:
+                    return ships.Find(s => s.Size == 3);
+                case AbilityType.Shield:
+                    return ships.Find(s => s.Size == 4);
+                case AbilityType.SmokeScreen:
+                    // Second 3-cell ship if present, otherwise first 3-cell ship
+                    int found = 0;
+                    Ship fallback = null;
+                    foreach (Ship s in ships)
+                    {
+                        if (s.Size == 3)
+                        {
+                            fallback = s;
+                            found++;
+                            if (found == 2) return s;
+                        }
+                    }
+                    return fallback;
+                case AbilityType.Torpedo:
+                    return ships.Find(s => s.Size == 5);
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>
+        /// Signature rule: an ability can only be used if charges remain AND its owner ship is still alive.
+        /// </summary>
+        public bool CanUseAbility(int playerIndex, AbilityType ability)
+        {
+            if (remainingCharges[playerIndex][ability] <= 0)
+                return false;
+
+            Ship owner = GetAbilityOwnerShip(playerIndex, ability);
+            return owner != null && !owner.IsSunk;
+        }
+
+        public int GetAvailableCharges(int playerIndex, AbilityType ability) =>
+            CanUseAbility(playerIndex, ability) ? remainingCharges[playerIndex][ability] : 0;
+
+        private void ConsumeAbilityCharge(int playerIndex, AbilityType ability)
+        {
+            if (!CanUseAbility(playerIndex, ability))
+                throw new InvalidOperationException($"Player {playerIndex} cannot use ability {ability} (no charges or owner ship sunk).");
+
+            remainingCharges[playerIndex][ability]--;
         }
 
         /// <summary>
@@ -219,10 +318,12 @@ namespace MastersOfWar.Core
 
                 case ShotResult.Hit:
                     attackerView[x, y] = CellState.Hit;
+                    sonarZones[CurrentPlayer].RemoveAll(z => z.Contains(x, y));
                     break;
 
                 case ShotResult.Blocked:
                     attackerView[x, y] = CellState.Blocked;
+                    sonarZones[CurrentPlayer].RemoveAll(z => z.Contains(x, y));
                     break;
 
                 case ShotResult.Sunk:
@@ -232,6 +333,7 @@ namespace MastersOfWar.Core
                         foreach (var cell in sunkShip.GetCells())
                         {
                             attackerView[cell.x, cell.y] = CellState.Sunk;
+                            sonarZones[CurrentPlayer].RemoveAll(z => z.Contains(cell.x, cell.y));
                         }
                     }
                     break;
@@ -240,8 +342,88 @@ namespace MastersOfWar.Core
             return result;
         }
 
+        internal bool ResolveSonar(int x, int y)
+        {
+            ConsumeAbilityCharge(CurrentPlayer, AbilityType.Sonar);
+
+            if (x < 0 || x > Rules.BoardSize - 2 || y < 0 || y > Rules.BoardSize - 2)
+                throw new ArgumentOutOfRangeException($"Sonar 2x2 origin out of bounds: ({x}, {y})");
+
+            bool detected = false;
+            for (int dx = 0; dx < 2; dx++)
+            {
+                for (int dy = 0; dy < 2; dy++)
+                {
+                    if (OpponentBoard.HasIntactShipAt(x + dx, y + dy))
+                        detected = true;
+                }
+            }
+
+            CellState[,] attackerView = views[CurrentPlayer];
+            if (!detected)
+            {
+                for (int dx = 0; dx < 2; dx++)
+                {
+                    for (int dy = 0; dy < 2; dy++)
+                    {
+                        int cx = x + dx;
+                        int cy = y + dy;
+                        if (attackerView[cx, cy] == CellState.Unknown)
+                            attackerView[cx, cy] = CellState.KnownEmpty;
+                    }
+                }
+            }
+            else
+            {
+                sonarZones[CurrentPlayer].Add(new SonarZone(x, y));
+            }
+
+            return detected;
+        }
+
+        internal (ShotResult first, ShotResult second) ResolveHeavyAttack(int x, int y, bool isHorizontal)
+        {
+            ConsumeAbilityCharge(CurrentPlayer, AbilityType.HeavyAttack);
+
+            int x2 = isHorizontal ? x + 1 : x;
+            int y2 = isHorizontal ? y : y + 1;
+
+            if (!OpponentBoard.IsWithinBounds(x, y) || !OpponentBoard.IsWithinBounds(x2, y2))
+                throw new ArgumentOutOfRangeException($"HeavyAttack coordinates out of bounds: ({x},{y}) and ({x2},{y2})");
+
+            if (OpponentBoard.IsShot(x, y) || OpponentBoard.IsShot(x2, y2))
+                throw new InvalidOperationException("Both HeavyAttack target cells must be unshot.");
+
+            ShotResult first = ResolveShot(x, y);
+            ShotResult second = ShotResult.Miss;
+
+            if (!OpponentBoard.AreAllShipsSunk && !OpponentBoard.IsShot(x2, y2))
+            {
+                second = ResolveShot(x2, y2);
+            }
+
+            return (first, second);
+        }
+
+        internal void ResolveShield(int shipIndex)
+        {
+            ConsumeAbilityCharge(CurrentPlayer, AbilityType.Shield);
+
+            List<Ship> ownShips = ActiveBoard.Ships;
+            if (shipIndex < 0 || shipIndex >= ownShips.Count)
+                throw new ArgumentOutOfRangeException(nameof(shipIndex));
+
+            Ship target = ownShips[shipIndex];
+            if (target.IsSunk)
+                throw new InvalidOperationException("Cannot shield a sunk ship.");
+            if (target.IsShielded)
+                throw new InvalidOperationException("Ship is already shielded.");
+
+            target.IsShielded = true;
+        }
+
         /// <summary>
-        /// Returns an observation snapshot of the opponent's board for the requested player.
+        /// Returns an observation snapshot for the requested player (no hidden enemy info leaked).
         /// </summary>
         public BoardView GetView(int playerIndex)
         {
@@ -257,7 +439,37 @@ namespace MastersOfWar.Core
                     remaining.Add(ship.Size);
             }
 
-            return new BoardView(copy, remaining);
+            int[] charges = new int[5];
+            for (int i = 0; i < 5; i++)
+            {
+                charges[i] = GetAvailableCharges(playerIndex, (AbilityType)i);
+            }
+
+            // Yalnızca hâlâ en az bir bilinmeyen kare içeren aktif Sonar bölgelerini aktar
+            var activeZones = new List<SonarZone>();
+            foreach (SonarZone z in sonarZones[playerIndex])
+            {
+                bool hasUnknown = false;
+                for (int dx = 0; dx < 2 && !hasUnknown; dx++)
+                    for (int dy = 0; dy < 2 && !hasUnknown; dy++)
+                        if (copy[z.X + dx, z.Y + dy] == CellState.Unknown)
+                            hasUnknown = true;
+
+                if (hasUnknown)
+                    activeZones.Add(z);
+            }
+
+            // Kalkan politikası için oyuncunun hasarlı ama batmamış ve kalkansız kendi gemileri
+            var damagedOwn = new List<int>();
+            List<Ship> ownShips = Boards[playerIndex].Ships;
+            for (int i = 0; i < ownShips.Count; i++)
+            {
+                Ship s = ownShips[i];
+                if (s.Damage > 0 && !s.IsSunk && !s.IsShielded)
+                    damagedOwn.Add(i);
+            }
+
+            return new BoardView(copy, remaining, charges, activeZones, damagedOwn);
         }
     }
 }
