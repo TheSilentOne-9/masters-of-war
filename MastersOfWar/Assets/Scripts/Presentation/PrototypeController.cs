@@ -122,6 +122,14 @@ namespace MastersOfWar.Presentation
         private Text gameOverTitleText;
         private Text gameOverStatsText;
 
+        // Responsive scaling & procedural rounded UI sprites (v1.1)
+        private CanvasScaler canvasScaler;
+        private GameObject portraitHintBanner;
+        private int lastScreenWidth;
+        private int lastScreenHeight;
+        private Sprite roundedPanelSprite;
+        private Sprite roundedCellSprite;
+
         private Font uiFont;
 
         private static readonly string[] ShipDisplayNames =
@@ -148,13 +156,19 @@ namespace MastersOfWar.Presentation
             if (uiFont == null)
                 uiFont = Font.CreateDynamicFontFromOSFont("Arial", 20);
 
+            roundedPanelSprite = CreateRoundedRectSprite(64, 14);
+            roundedCellSprite = CreateRoundedRectSprite(32, 6);
+
             EnsureEventSystem();
             BuildAllUI();
+            UpdateCanvasScaling(force: true);
             ShowMainMenu();
         }
 
         private void Update()
         {
+            UpdateCanvasScaling(force: false);
+
             if (game == null || game.IsGameOver || gameplayRoot == null || !gameplayRoot.activeSelf)
                 return;
 
@@ -203,6 +217,15 @@ namespace MastersOfWar.Presentation
         {
             if (mainMenuRoot != null) mainMenuRoot.SetActive(false);
             if (gameplayRoot != null) gameplayRoot.SetActive(true);
+        }
+
+        private void QuitGame()
+        {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
         }
 
         // --- Match Setup & Modes ---
@@ -1136,10 +1159,10 @@ namespace MastersOfWar.Presentation
             Canvas canvas = canvasObj.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
 
-            CanvasScaler scaler = canvasObj.AddComponent<CanvasScaler>();
-            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            scaler.referenceResolution = new Vector2(1920, 1080);
-            scaler.matchWidthOrHeight = 0.5f;
+            canvasScaler = canvasObj.AddComponent<CanvasScaler>();
+            canvasScaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            canvasScaler.referenceResolution = new Vector2(1920, 1080);
+            canvasScaler.matchWidthOrHeight = 0f;
 
             canvasObj.AddComponent<GraphicRaycaster>();
 
@@ -1151,6 +1174,61 @@ namespace MastersOfWar.Presentation
             BuildMainMenuUI(canvasObj.transform);
             BuildGameplayUI(canvasObj.transform);
             BuildGameOverModal(canvasObj.transform);
+            BuildPortraitHintBanner(canvasObj.transform);
+        }
+
+        private void BuildPortraitHintBanner(Transform parent)
+        {
+            portraitHintBanner = CreatePanel(
+                "PortraitHintBanner",
+                parent,
+                Vector2.zero,
+                new Vector2(1180, 72),
+                new Color(0.06f, 0.14f, 0.24f, 0.94f),
+                new Color(0.32f, 0.72f, 0.96f, 0.9f));
+
+            RectTransform rect = portraitHintBanner.GetComponent<RectTransform>();
+            rect.anchorMin = new Vector2(0.5f, 0f);
+            rect.anchorMax = new Vector2(0.5f, 0f);
+            rect.pivot = new Vector2(0.5f, 0f);
+            rect.anchoredPosition = new Vector2(0f, 36f);
+
+            Text hintText = CreateLabel(
+                "HintText",
+                portraitHintBanner.transform,
+                Vector2.zero,
+                new Vector2(1140, 60),
+                26,
+                new Color(0.84f, 0.94f, 1f, 1f),
+                FontStyle.Bold);
+            hintText.text = "Tip: Rotate your device to landscape for a larger view";
+            hintText.raycastTarget = false;
+
+            portraitHintBanner.SetActive(false);
+        }
+
+        private void UpdateCanvasScaling(bool force)
+        {
+            if (canvasScaler == null)
+                return;
+
+            int w = Screen.width;
+            int h = Screen.height;
+            if (!force && w == lastScreenWidth && h == lastScreenHeight)
+                return;
+
+            lastScreenWidth = w;
+            lastScreenHeight = h;
+
+            float aspect = (float)w / Mathf.Max(1, h);
+            const float referenceAspect = 1920f / 1080f;
+
+            // Match width on narrower/mobile screens so nothing clips horizontally;
+            // match height on wider screens so nothing clips vertically.
+            canvasScaler.matchWidthOrHeight = aspect < referenceAspect ? 0f : 1f;
+
+            if (portraitHintBanner != null)
+                portraitHintBanner.SetActive(aspect < 1.0f);
         }
 
         private void BuildMainMenuUI(Transform parent)
@@ -1158,23 +1236,28 @@ namespace MastersOfWar.Presentation
             mainMenuRoot = CreateUIObject("MainMenuRoot", parent);
             StretchFull(mainMenuRoot.GetComponent<RectTransform>());
 
-            GameObject card = CreatePanel("MenuCard", mainMenuRoot.transform, Vector2.zero, new Vector2(760, 520), panelColor, new Color(0.28f, 0.64f, 0.92f, 0.95f));
+            GameObject card = CreatePanel("MenuCard", mainMenuRoot.transform, Vector2.zero, new Vector2(760, 560), panelColor, new Color(0.28f, 0.64f, 0.92f, 0.95f));
 
-            Text title = CreateLabel("GameTitle", card.transform, new Vector2(0, 165), new Vector2(700, 74), 52, Color.white, FontStyle.Bold);
+            Text title = CreateLabel("GameTitle", card.transform, new Vector2(0, 185), new Vector2(700, 74), 52, Color.white, FontStyle.Bold);
             title.text = "MASTERS OF WAR";
 
-            Text subtitle = CreateLabel("GameSubtitle", card.transform, new Vector2(0, 105), new Vector2(640, 36), 22, new Color(0.56f, 0.84f, 0.98f), FontStyle.Normal);
+            Text subtitle = CreateLabel("GameSubtitle", card.transform, new Vector2(0, 126), new Vector2(640, 36), 22, new Color(0.56f, 0.84f, 0.98f), FontStyle.Normal);
             subtitle.text = "Tactical Naval Strategy";
 
-            // Primary 2-button view: "1 vs 1" and "1 vs AI"
+            // Primary menu view: "1 vs 1", "1 vs AI", and "QUIT" (on non-WebGL builds)
             mainMenuButtonsGroup = CreateUIObject("MainButtonsGroup", card.transform);
             StretchFull(mainMenuButtonsGroup.GetComponent<RectTransform>());
 
-            CreateControlButton("Btn1v1", mainMenuButtonsGroup.transform, new Vector2(0, -10), new Vector2(420, 76), "1 vs 1", new Color(0.18f, 0.44f, 0.68f), 28)
+            CreateControlButton("Btn1v1", mainMenuButtonsGroup.transform, new Vector2(0, 18), new Vector2(420, 74), "1 vs 1", new Color(0.18f, 0.44f, 0.68f), 28)
                 .onClick.AddListener(StartTwoPlayerManual);
 
-            CreateControlButton("Btn1vAI", mainMenuButtonsGroup.transform, new Vector2(0, -115), new Vector2(420, 76), "1 vs AI", new Color(0.18f, 0.56f, 0.42f), 28)
+            CreateControlButton("Btn1vAI", mainMenuButtonsGroup.transform, new Vector2(0, -78), new Vector2(420, 74), "1 vs AI", new Color(0.18f, 0.56f, 0.42f), 28)
                 .onClick.AddListener(ShowAiDifficultyMenu);
+
+#if !UNITY_WEBGL || UNITY_EDITOR
+            CreateControlButton("BtnQuit", mainMenuButtonsGroup.transform, new Vector2(0, -178), new Vector2(260, 52), "QUIT", new Color(0.48f, 0.18f, 0.22f), 21)
+                .onClick.AddListener(QuitGame);
+#endif
 
             // AI Difficulty sub-view (opens after clicking "1 vs AI")
             aiDifficultyGroup = CreateUIObject("AiDifficultyGroup", card.transform);
@@ -1321,6 +1404,11 @@ namespace MastersOfWar.Presentation
 
                     GameObject cellObj = CreateUIObject($"Cell_{cx}_{cy}", gridObj.transform);
                     Image img = cellObj.AddComponent<Image>();
+                    if (roundedCellSprite != null)
+                    {
+                        img.sprite = roundedCellSprite;
+                        img.type = Image.Type.Sliced;
+                    }
                     img.color = unknownColor;
 
                     Button btn = cellObj.AddComponent<Button>();
@@ -1444,6 +1532,43 @@ namespace MastersOfWar.Presentation
             return obj;
         }
 
+        private Sprite CreateRoundedRectSprite(int size, int radius)
+        {
+            Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.filterMode = FilterMode.Bilinear;
+
+            float r = Mathf.Clamp(radius, 1, size / 2 - 1);
+            float half = (size - 1) * 0.5f;
+            float inner = half - r;
+
+            Color[] pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                float dy = Mathf.Max(0f, Mathf.Abs(y - half) - inner);
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = Mathf.Max(0f, Mathf.Abs(x - half) - inner);
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    float alpha = Mathf.Clamp01(r - dist + 0.5f);
+                    pixels[y * size + x] = new Color(1f, 1f, 1f, alpha);
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(false, true);
+
+            int border = Mathf.Min(size / 2 - 1, radius + 2);
+            return Sprite.Create(
+                tex,
+                new Rect(0, 0, size, size),
+                new Vector2(0.5f, 0.5f),
+                100f,
+                0,
+                SpriteMeshType.FullRect,
+                new Vector4(border, border, border, border));
+        }
+
         private GameObject CreatePanel(string name, Transform parent, Vector2 position, Vector2 size, Color fill, Color border)
         {
             GameObject obj = CreateUIObject(name, parent);
@@ -1452,6 +1577,11 @@ namespace MastersOfWar.Presentation
             rect.sizeDelta = size;
 
             Image img = obj.AddComponent<Image>();
+            if (roundedPanelSprite != null)
+            {
+                img.sprite = roundedPanelSprite;
+                img.type = Image.Type.Sliced;
+            }
             img.color = fill;
 
             Outline outline = obj.AddComponent<Outline>();
@@ -1485,6 +1615,11 @@ namespace MastersOfWar.Presentation
             rect.sizeDelta = size;
 
             Image img = obj.AddComponent<Image>();
+            if (roundedPanelSprite != null)
+            {
+                img.sprite = roundedPanelSprite;
+                img.type = Image.Type.Sliced;
+            }
             img.color = bgColor;
 
             Outline outline = obj.AddComponent<Outline>();
