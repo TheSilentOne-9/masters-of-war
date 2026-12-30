@@ -1,0 +1,34 @@
+==============================================================================
+MASTERS OF WAR · TEZ ISTATISTIKSEL ANALIZ VE SAGLAMA RAPORU
+==============================================================================
+
+[1] TABLO 1 · Tek Oyunculu Tur Dagilimi (h5_single_player_turns.csv, n=10,000)
+    Sutunlar: ['match', 'ai0_turns', 'ai1_turns', 'ai2_turns']
+    AI-0 (Rastgele)        | Ort:  95.46 | Medyan:  97.0 | P95: 100.0 | Std:  4.74
+    AI-1 (Avla/Hedefle)    | Ort:  50.77 | Medyan:  51.0 | P95:  64.0 | Std:  8.87
+    AI-2 (Olasilik)        | Ort:  44.85 | Medyan:  44.0 | P95:  61.0 | Std:  9.05
+
+    --- Ilk Oynayan Avantaji Analitik Saglamasi (Danisman Madde 2) ---
+    Tablo 1 (h5 AI-2): P(ayni turda bitirme) = 3.12% -> Beklenen ilk oyuncu kazanma = 1/2 + P/2 = 51.56%
+    Tablo 2 (h6 base): P(ayni turda bitirme) = 3.08% -> Beklenen ilk oyuncu kazanma = 1/2 + P/2 = 51.54%
+
+[2] TABLO 2 · Yetenek Degeri, Net Atis Esdegeri ve Binom p-Degerleri (n = 10.000)
+    Not: Kalkan brut geciktirme = +0.92 +/- 0.18 atis -> 1 sira harcadigi icin NET = -0.08 atis
+--------------------------------------------------------------------------------------------------------------------
+A Yetenekleri (B de yok) |    Net Atis Esd. |   A Kazanma (+/-GA) |  Binom p (A) | Ort.Tur | Ilk Oyuncu | Binom p (Ilk)
+--------------------------------------------------------------------------------------------------------------------
+Yok (taban çizgisi)      |                0 |  50.01% ± 0.98% |       0.9920 |   79.06 |     51.33% |        0.0080
+Sonar (2 hak)            |     +0.91 ± 0.21 |  53.08% ± 0.98% |     7.66e-10 |   78.42 |     51.68% |        0.0008
+Ağır Saldırı (1 hak)     |     +1.04 ± 0.22 |  52.89% ± 0.98% |     7.85e-09 |   78.21 |     51.33% |        0.0080
+Kalkan (1 hak, net)      |     -0.08 ± 0.18 |  50.54% ± 0.98% |       0.2846 |   81.04 |     50.60% |        0.2340
+Tam set ↔ tam set        |                — |  50.01% ± 0.98% |       0.9920 |   79.60 |     51.69% |        0.0008
+--------------------------------------------------------------------------------------------------------------------
+
+    --- 1 Net Atis -> Kazanma Orani Donusumu (Danisman Madde 3) ---
+    Sonar        : +3.08 puan / 0.91 net atis = 3.38 puan / net atis
+    Agir Saldiri : +2.89 puan / 1.04 net atis = 2.79 puan / net atis
+
+[3] TABLO 3 · Puan Butcesi Denge Deneyi (20 Cift x 2.000 Mac)
+    Saf sansla beklenen ortalama |Kazanma - %50| (n=2000): 0.89 puan
+    Esit hak sayisi (3 hak)    | Ort. Sapma: 2.77 p | En Dengesiz: 58.60% | Anlamli Sapan: 8 / 20
+    Esit puan butcesi (4p)     | Ort. Sapma: 2.69 p | En Dengesiz: 57.40% | Anlamli Sapan: 11 / 20
